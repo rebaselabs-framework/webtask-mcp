@@ -1,5 +1,5 @@
 """
-WeTask MCP Server v1.0.0
+WeTask MCP Server v1.1.0
 
 Exposes WeTask API as MCP tools for AI agents.
 Agents can extract web content, run research, execute browser tasks, and take screenshots.
@@ -267,6 +267,100 @@ async def extract_batch(
             parts.append(f"### {url}\n{content}")
         return "\n\n---\n\n".join(parts)
     return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def extract_authenticated(
+    url: str,
+    cookie_string: Optional[str] = None,
+    cookies: Optional[dict] = None,
+    extra_headers: Optional[dict] = None,
+    mode: str = "markdown",
+    use_js: bool = False,
+) -> str:
+    """
+    Extract content from pages that require authentication (login sessions, paywalls, dashboards).
+
+    Pass session cookies from your browser to scrape pages you're logged into.
+    Supports HTTP extraction (fast) or JS rendering (for React/SPA authenticated pages).
+
+    How to get cookies from your browser:
+    1. Open DevTools (F12) → Network tab
+    2. Load the page you want to scrape
+    3. Click any request → Headers → Find "cookie:" in Request Headers
+    4. Copy that entire cookie string and pass as cookie_string
+
+    Examples:
+    - Scrape your LinkedIn profile feed (logged in)
+    - Extract data from a company dashboard
+    - Read paywalled content you have access to
+    - Scrape any page that shows different content when logged in
+
+    Args:
+        url: URL to extract (must be a page you have access to with these cookies)
+        cookie_string: Raw cookie string from browser DevTools (e.g. "session=abc; auth=xyz")
+        cookies: Dict of cookie name→value (alternative to cookie_string)
+        extra_headers: Custom headers to inject (e.g. {"Authorization": "Bearer token"})
+        mode: "fast" (HTTP, ~20ms), "markdown" (clean text), or "js" (JS rendering, for SPAs)
+        use_js: If True, use JS rendering (equivalent to mode="js")
+    """
+    body: dict[str, Any] = {"url": url}
+    if cookie_string:
+        body["cookie_string"] = cookie_string
+    if cookies:
+        body["cookies"] = cookies
+    if extra_headers:
+        body["extra_headers"] = extra_headers
+
+    endpoint = "/api/extract/js" if (use_js or mode == "js") else (
+        "/api/extract/markdown" if mode == "markdown" else "/api/extract/fast"
+    )
+    body["auto_escalate"] = True  # Auto-retry with JS if HTTP returns empty
+
+    result = await _post(endpoint, body)
+    return _fmt(result)
+
+
+@mcp.tool()
+async def screenshot_authenticated(
+    url: str,
+    cookie_string: Optional[str] = None,
+    cookies: Optional[dict] = None,
+    extra_headers: Optional[dict] = None,
+    full_page: bool = False,
+    width: int = 1280,
+    height: int = 800,
+) -> str:
+    """
+    Take a screenshot of a page that requires authentication.
+    Pass your browser session cookies to capture your logged-in view.
+
+    Args:
+        url: URL to screenshot
+        cookie_string: Raw cookie string from DevTools (copy from Request Headers)
+        cookies: Dict of cookie name→value pairs
+        extra_headers: Custom headers (e.g. {"Authorization": "Bearer token"})
+        full_page: Capture full scrollable page (default: viewport only)
+        width: Viewport width in pixels (default: 1280)
+        height: Viewport height in pixels (default: 800)
+    """
+    body: dict[str, Any] = {
+        "url": url,
+        "full_page": full_page,
+        "width": width,
+        "height": height,
+    }
+    if cookie_string:
+        body["cookie_string"] = cookie_string
+    if cookies:
+        body["cookies"] = cookies
+    if extra_headers:
+        body["extra_headers"] = extra_headers
+
+    result = await _post("/api/screenshot", body)
+    if "image_base64" in result:
+        return f"data:image/png;base64,{result['image_base64']}"
+    return _fmt(result)
 
 
 # ── Entry point ──────────────────────────────────────────────────────────────
