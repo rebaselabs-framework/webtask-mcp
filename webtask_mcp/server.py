@@ -1,5 +1,5 @@
 """
-WeTask MCP Server v1.1.0
+WeTask MCP Server v1.2.0
 
 Exposes WeTask API as MCP tools for AI agents.
 Agents can extract web content, run research, execute browser tasks, and take screenshots.
@@ -361,6 +361,94 @@ async def screenshot_authenticated(
     if "image_base64" in result:
         return f"data:image/png;base64,{result['image_base64']}"
     return _fmt(result)
+
+
+@mcp.tool()
+async def batch_authenticated(
+    items: list[dict],
+    mode: str = "markdown",
+    use_js: bool = False,
+) -> str:
+    """
+    Extract content from multiple authenticated pages in parallel — each with its own cookies.
+
+    Unlike extract_batch (shared cookies), this lets each URL have a different login session.
+    Perfect for scraping dashboards from multiple accounts, or pages across different sites.
+
+    Usage:
+    - Each item must have a "url" key
+    - Optionally include "cookie_string", "cookies" (dict), or "extra_headers" per item
+    - Items without auth will be fetched without authentication
+
+    Args:
+        items: List of items, each with url + optional auth.
+               Example: [{"url": "https://app.example.com/dash", "cookie_string": "session=abc"},
+                         {"url": "https://other.com/profile", "cookies": {"token": "xyz"}},
+                         {"url": "https://public.com/page"}]
+        mode: "fast", "markdown", or "js" (JS rendering for SPAs, ~500ms per URL)
+        use_js: If True, use JS rendering for all items (equivalent to mode="js")
+    """
+    import json
+
+    final_mode = "js" if use_js else mode
+    result = await _post("/api/extract/batch", {"items": items, "mode": final_mode})
+
+    if "results" in result:
+        parts = []
+        for r in result["results"]:
+            url = r.get("url", "?")
+            if r.get("status") == "error":
+                parts.append(f"### {url}\n❌ Error: {r.get('error', 'unknown')}")
+            else:
+                content = r.get("text") or r.get("content") or r.get("markdown") or str(r)
+                render = r.get("render_method", "")
+                parts.append(f"### {url} [{render}]\n{content}")
+        summary = f"Extracted {result.get('ok', 0)}/{result.get('total', 0)} URLs successfully ({result.get('total_elapsed_ms', 0)}ms total)\n\n"
+        return summary + "\n\n---\n\n".join(parts)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def batch_ai_extract(
+    items: list[dict],
+) -> str:
+    """
+    Extract structured data from multiple URLs in parallel — each with its own schema and auth.
+
+    Perfect for pipelines that pull different data from different pages simultaneously.
+    Each item specifies what to extract in plain English. Claude extracts it as typed JSON.
+
+    Requires ANTHROPIC_API_KEY to be configured on the WeTask server.
+
+    Args:
+        items: List of items, each with:
+               - url (required): URL to extract from
+               - extract (required): what to extract in natural language
+               - id (optional): identifier echoed back for correlation
+               - cookies/cookie_string/extra_headers (optional): per-item auth
+               Example: [
+                 {"url": "https://news.ycombinator.com", "extract": "top 5 story titles and scores", "id": "hn"},
+                 {"url": "https://shop.example.com/p/1", "extract": "product name, price (number), in_stock (boolean)"}
+               ]
+    """
+    import json
+
+    result = await _post("/api/extract/batch/ai", {"items": items})
+
+    if "results" in result:
+        parts = []
+        for r in result["results"]:
+            url = r.get("url", "?")
+            item_id = r.get("id")
+            label = f"{item_id}: {url}" if item_id else url
+            if r.get("status") == "error":
+                parts.append(f"### {label}\n❌ Error: {r.get('error', 'unknown')}")
+            else:
+                data = r.get("data", {})
+                parts.append(f"### {label}\n```json\n{json.dumps(data, indent=2)}\n```")
+        summary = f"Extracted {result.get('ok', 0)}/{result.get('total', 0)} items ({result.get('total_elapsed_ms', 0)}ms)\n\n"
+        return summary + "\n\n---\n\n".join(parts)
+    return json.dumps(result, indent=2)
 
 
 # ── Entry point ──────────────────────────────────────────────────────────────
